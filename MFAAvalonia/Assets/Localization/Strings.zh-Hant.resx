@@ -1411,4 +1411,16 @@
     <data name="UseFingerprintMatching" xml:space="preserve">
         <value>使用指紋匹配裝置</value>
     </data>
-</root>
+    <data name="Running" xml:space="preserve">
+        <value>執行中</value>
+    </data>
+    <data name="CurrentTask" xml:space="preserve">
+        <value>任務: {0}</value>
+    </data>
+    <data name="LiveView" xml:space="preserve">
+        <value>即時視圖</value>
+    </data>
+    <data name="LiveViewRefreshRate" xml:space="preserve">
+        <value>即時視圖最大刷新率 (FPS)</value>
+    </data>
+    </root>

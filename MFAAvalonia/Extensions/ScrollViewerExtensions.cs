@@ -1,6 +1,7 @@
 ﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using System;
@@ -21,10 +22,32 @@ public static class ScrollViewerExtensions
         AvaloniaProperty.RegisterAttached<Control, bool>(
             "AutoScroll", typeof(ScrollViewerExtensions), false);
 
+    // 边缘渐隐控制
+    public static readonly AttachedProperty<bool> EnableEdgeFadeProperty =
+        AvaloniaProperty.RegisterAttached<Control, bool>(
+            "EnableEdgeFade", typeof(ScrollViewerExtensions), false);
+
+    public static readonly AttachedProperty<bool> ShowTopFadeProperty =
+        AvaloniaProperty.RegisterAttached<ScrollViewer, bool>(
+            "ShowTopFade", typeof(ScrollViewerExtensions), false);
+
+    public static readonly AttachedProperty<bool> ShowBottomFadeProperty =
+        AvaloniaProperty.RegisterAttached<ScrollViewer, bool>(
+            "ShowBottomFade", typeof(ScrollViewerExtensions), false);
+
+    public static readonly AttachedProperty<IBrush?> EdgeFadeMaskProperty =
+        AvaloniaProperty.RegisterAttached<ScrollViewer, IBrush?>(
+            "EdgeFadeMask", typeof(ScrollViewerExtensions), null);
+
+    private static readonly AttachedProperty<EdgeFadeState?> EdgeFadeStateProperty =
+        AvaloniaProperty.RegisterAttached<ScrollViewer, EdgeFadeState?>(
+            "EdgeFadeState", typeof(ScrollViewerExtensions), null);
+
     static ScrollViewerExtensions()
     {
         PanningModeProperty.Changed.AddClassHandler<Control>(OnPanningModeChanged);
         AutoScrollProperty.Changed.AddClassHandler<Control>(OnAutoScrollChanged);
+        EnableEdgeFadeProperty.Changed.AddClassHandler<Control>(OnEnableEdgeFadeChanged);
     }
 
     #region 属性设置器
@@ -40,6 +63,30 @@ public static class ScrollViewerExtensions
 
     public static bool GetAutoScroll(Control element) =>
         element.GetValue(AutoScrollProperty);
+
+    public static void SetEnableEdgeFade(Control element, bool value) =>
+        element.SetValue(EnableEdgeFadeProperty, value);
+
+    public static bool GetEnableEdgeFade(Control element) =>
+        element.GetValue(EnableEdgeFadeProperty);
+
+    public static void SetShowTopFade(ScrollViewer element, bool value) =>
+        element.SetValue(ShowTopFadeProperty, value);
+
+    public static bool GetShowTopFade(ScrollViewer element) =>
+        element.GetValue(ShowTopFadeProperty);
+
+    public static void SetShowBottomFade(ScrollViewer element, bool value) =>
+        element.SetValue(ShowBottomFadeProperty, value);
+
+    public static bool GetShowBottomFade(ScrollViewer element) =>
+        element.GetValue(ShowBottomFadeProperty);
+
+    public static void SetEdgeFadeMask(ScrollViewer element, IBrush? value) =>
+        element.SetValue(EdgeFadeMaskProperty, value);
+
+    public static IBrush? GetEdgeFadeMask(ScrollViewer element) =>
+        element.GetValue(EdgeFadeMaskProperty);
 
     #endregion
 
@@ -159,6 +206,20 @@ public static class ScrollViewerExtensions
         }
     }
 
+    private static void OnEnableEdgeFadeChanged(Control control, AvaloniaPropertyChangedEventArgs args)
+    {
+        var enabled = args.NewValue is true;
+
+        if (control is ScrollViewer scrollViewer)
+        {
+            SetupEdgeFade(scrollViewer, enabled);
+        }
+        else
+        {
+            WithScrollViewer(control, sv => SetupEdgeFade(sv, enabled));
+        }
+    }
+
     private static void SetupScrollViewerAutoScroll(ScrollViewer scrollViewer, bool alwaysScrollToEnd)
     {
         // 获取或创建状态对象
@@ -265,6 +326,63 @@ public static class ScrollViewerExtensions
         }
     }
 
+    private static void SetupEdgeFade(ScrollViewer scrollViewer, bool enabled)
+    {
+        var state = scrollViewer.GetValue(EdgeFadeStateProperty);
+
+        if (enabled)
+        {
+            if (state == null)
+            {
+                state = new EdgeFadeState();
+                scrollViewer.SetValue(EdgeFadeStateProperty, state);
+            }
+
+            scrollViewer.ScrollChanged -= OnEdgeFadeScrollChanged;
+            scrollViewer.ScrollChanged += OnEdgeFadeScrollChanged;
+            UpdateEdgeFade(scrollViewer);
+        }
+        else
+        {
+            scrollViewer.ScrollChanged -= OnEdgeFadeScrollChanged;
+            scrollViewer.SetValue(EdgeFadeStateProperty, null);
+            SetShowTopFade(scrollViewer, false);
+            SetShowBottomFade(scrollViewer, false);
+        }
+    }
+
+    private static void OnEdgeFadeScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        if (sender is not ScrollViewer scrollViewer)
+            return;
+
+        if (scrollViewer.GetValue(EdgeFadeStateProperty) == null)
+            return;
+
+        UpdateEdgeFade(scrollViewer);
+    }
+
+    private static void UpdateEdgeFade(ScrollViewer scrollViewer)
+    {
+        var max = scrollViewer.ScrollBarMaximum.Y;
+        var offset = scrollViewer.Offset.Y;
+
+        if (max <= 0.5)
+        {
+            SetShowTopFade(scrollViewer, false);
+            SetShowBottomFade(scrollViewer, false);
+            SetEdgeFadeMask(scrollViewer, null);
+            return;
+        }
+
+        var showTop = offset > 0.5;
+        var showBottom = offset < max - 0.5;
+
+        SetShowTopFade(scrollViewer, showTop);
+        SetShowBottomFade(scrollViewer, showBottom);
+        SetEdgeFadeMask(scrollViewer, CreateEdgeFadeMask(showTop, showBottom));
+    }
+
     #endregion
 
     /// <summary>
@@ -281,6 +399,53 @@ public static class ScrollViewerExtensions
     internal class ListBoxAutoScrollState
     {
         public NotifyCollectionChangedEventHandler? Handler { get; set; }
+    }
+
+    private static IBrush? CreateEdgeFadeMask(bool showTop, bool showBottom)
+    {
+        if (!showTop && !showBottom)
+            return null;
+
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative)
+        };
+
+        if (showTop && showBottom)
+        {
+            brush.GradientStops = new GradientStops
+            {
+                new GradientStop(Colors.Transparent, 0.0),
+                new GradientStop(Colors.Black, 0.15),
+                new GradientStop(Colors.Black, 0.85),
+                new GradientStop(Colors.Transparent, 1.0)
+            };
+        }
+        else if (showTop)
+        {
+            brush.GradientStops = new GradientStops
+            {
+                new GradientStop(Colors.Transparent, 0.0),
+                new GradientStop(Colors.Black, 0.2),
+                new GradientStop(Colors.Black, 1.0)
+            };
+        }
+        else
+        {
+            brush.GradientStops = new GradientStops
+            {
+                new GradientStop(Colors.Black, 0.0),
+                new GradientStop(Colors.Black, 0.8),
+                new GradientStop(Colors.Transparent, 1.0)
+            };
+        }
+
+        return brush;
+    }
+
+    internal class EdgeFadeState
+    {
     }
 
     public enum PanningMode

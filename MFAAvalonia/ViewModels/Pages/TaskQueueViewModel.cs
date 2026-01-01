@@ -1,8 +1,14 @@
-﻿using Avalonia.Controls;
+﻿using Avalonia;
+using Avalonia.Collections;
+using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MaaFramework.Binding;
+using MaaFramework.Binding.Buffers;
 using MFAAvalonia.Configuration;
 using MFAAvalonia.Extensions;
 using MFAAvalonia.Extensions.MaaFW;
@@ -29,89 +35,116 @@ namespace MFAAvalonia.ViewModels.Pages;
 
 public partial class TaskQueueViewModel : ViewModelBase
 {
-    private string adbKey = LangKeys.TabADB;
-    private string win32Key = LangKeys.TabWin32;
-    private string adbFallback = "";
-    private string win32Fallback = "";
-    private string? adbIconKey = null;
-    private string? win32IconKey = null;
+    [ObservableProperty] private bool _isCompactMode = false;
 
-    private void UpdateControllerName()
+    // 竖屏模式下的设置弹窗状态
+    [ObservableProperty] private bool _isSettingsPopupOpen = false;
+
+    partial void OnIsCompactModeChanged(bool value)
     {
-        Adb = adbKey == LangKeys.TabADB ? adbKey.ToLocalization() : LanguageHelper.GetLocalizedDisplayName(adbKey, adbFallback);
-        Win32 = win32Key == LangKeys.TabWin32 ? win32Key.ToLocalization() : LanguageHelper.GetLocalizedDisplayName(win32Key, win32Fallback);
-        UpdateControllerIcon();
+        if (!value && IsSettingsPopupOpen)
+            IsSettingsPopupOpen = false;
     }
 
-    private void UpdateControllerIcon()
+    [RelayCommand]
+    private void CloseSettingsPopup()
     {
-        // 处理 Adb 图标
-        if (!string.IsNullOrWhiteSpace(adbIconKey))
+        IsSettingsPopupOpen = false;
+    }
+    /// <summary>
+    /// 在竖屏模式下打开设置弹窗
+    /// </summary>
+    public void OpenSettingsPopup()
+    {
+        if (IsCompactMode)
         {
-            var iconValue = LanguageHelper.GetLocalizedString(adbIconKey);
-            AdbIcon = MaaInterface.ReplacePlaceholder(iconValue, MaaProcessor.ResourceBase, true);
-            HasAdbIcon = !string.IsNullOrWhiteSpace(AdbIcon);
+            IsSettingsPopupOpen = true;
         }
-        else
-        {
-            AdbIcon = null;
-            HasAdbIcon = false;
-        }
+    }
+    /// <summary>
+    /// 控制器选项列表
+    /// </summary>
+    [ObservableProperty] private ObservableCollection<MaaInterface.MaaResourceController> _controllerOptions = [];
 
-        // 处理 Win32 图标
-        if (!string.IsNullOrWhiteSpace(win32IconKey))
+    /// <summary>
+    /// 当前选中的控制器
+    /// </summary>
+    [ObservableProperty] private MaaInterface.MaaResourceController? _selectedController;
+
+    partial void OnSelectedControllerChanged(MaaInterface.MaaResourceController? value)
+    {
+        if (value != null && value.ControllerType != CurrentController)
         {
-            var iconValue = LanguageHelper.GetLocalizedString(win32IconKey);
-            Win32Icon = MaaInterface.ReplacePlaceholder(iconValue, MaaProcessor.ResourceBase, true);
-            HasWin32Icon = !string.IsNullOrWhiteSpace(Win32Icon);
-        }
-        else
-        {
-            Win32Icon = null;
-            HasWin32Icon = false;
+            CurrentController = value.ControllerType;
         }
     }
 
-    public void InitializeControllerName()
+    /// <summary>
+    /// 初始化控制器列表
+    /// 从MaaInterface.Controller加载，如果为空则使用默认的Adb和Win32
+    /// </summary>
+    public void InitializeControllerOptions()
     {
         try
         {
-            var adb = MaaProcessor.Interface?.Controller?.Find(c => c.Type != null && c.Type.Equals(MaaControllerTypes.Adb.ToJsonKey(), StringComparison.OrdinalIgnoreCase));
-            var win32 = MaaProcessor.Interface?.Controller?.Find(c => c.Type != null && c.Type.Equals(MaaControllerTypes.Win32.ToJsonKey(), StringComparison.OrdinalIgnoreCase));
-
-            if (adb is { Label: not null } or { Name: not null })
+            var controllers = MaaProcessor.Interface?.Controller;
+            if (controllers != null && controllers.Count > 0)
             {
-                adbKey = adb.Label ?? string.Empty;
-                adbFallback = adb.Name ?? string.Empty;
+                // 从interface配置中加载控制器列表
+                foreach (var controller in controllers)
+                {
+                    controller.InitializeDisplayName();
+                }
+                ControllerOptions = new ObservableCollection<MaaInterface.MaaResourceController>(controllers);
             }
-            if (win32 is { Label: not null } or { Name: not null })
+            else
             {
-                win32Key = win32.Label ?? string.Empty;
-                win32Fallback = win32.Name ?? string.Empty;
+                // 使用默认的Adb和Win32控制器
+                var defaultControllers = CreateDefaultControllers();
+                ControllerOptions = new ObservableCollection<MaaInterface.MaaResourceController>(defaultControllers);
             }
 
-            // 获取图标
-            adbIconKey = adb?.Icon;
-            win32IconKey = win32?.Icon;
-
-            LanguageHelper.LanguageChanged += (_, _) =>
-            {
-                UpdateControllerName();
-            };
-            UpdateControllerName();
+            // 根据当前控制器类型选择对应的控制器
+            SelectedController = ControllerOptions.FirstOrDefault(c => c.ControllerType == CurrentController)
+                ?? ControllerOptions.FirstOrDefault();
         }
         catch (Exception e)
         {
             LoggerHelper.Error(e);
+            // 出错时使用默认控制器
+            var defaultControllers = CreateDefaultControllers();
+            ControllerOptions = new ObservableCollection<MaaInterface.MaaResourceController>(defaultControllers);
+            SelectedController = ControllerOptions.FirstOrDefault();
         }
     }
 
+    /// <summary>
+    /// 创建默认的Adb和Win32控制器
+    /// </summary>
+    private List<MaaInterface.MaaResourceController> CreateDefaultControllers()
+    {
+        var adbController = new MaaInterface.MaaResourceController
+        {
+            Name = "Adb",
+            Type = MaaControllerTypes.Adb.ToJsonKey()
+        };
+        adbController.InitializeDisplayName();
+
+        var win32Controller = new MaaInterface.MaaResourceController
+        {
+            Name = "Win32",
+            Type = MaaControllerTypes.Win32.ToJsonKey()
+        };
+        win32Controller.InitializeDisplayName();
+
+        return [adbController, win32Controller];
+    }
 
     protected override void Initialize()
     {
         try
         {
-            UpdateControllerName();
+            InitializeControllerOptions();
         }
         catch (Exception e)
         {
@@ -125,20 +158,39 @@ public partial class TaskQueueViewModel : ViewModelBase
 
             SuppressPropertyChangedCallbacks = true;
 
-            Column1Width = GridLength.Parse(col1Str);
+            // 保存原始列宽（用于展开时恢复）
+            _savedColumn1Width = GridLength.Parse(col1Str);
+            _savedColumn3Width = GridLength.Parse(col3Str);
+
+            // 如果面板已折叠，设置列宽为折叠宽度，否则使用保存的列宽
+            Column1Width = IsLeftPanelCollapsed ? new GridLength(CollapsedPanelWidth) : _savedColumn1Width;
             Column2Width = GridLength.Parse(col2Str);
-            Column3Width = GridLength.Parse(col3Str);
+            Column3Width = IsRightPanelCollapsed ? new GridLength(CollapsedPanelWidth) : _savedColumn3Width;
 
             SuppressPropertyChangedCallbacks = false;
 
+            // 初始化时检测是否需要自动折叠（宽度 <= 50 时自动折叠）
+            if (Column1Width.Value <= CollapsedPanelWidth && !IsLeftPanelCollapsed)
+            {
+                _savedColumn1Width = GridLength.Parse(DefaultColumn1Width);
+                IsLeftPanelCollapsed = true;
+            }
+            if (Column3Width.Value <= CollapsedPanelWidth && !IsRightPanelCollapsed)
+            {
+                _savedColumn3Width = GridLength.Parse(DefaultColumn3Width);
+                IsRightPanelCollapsed = true;
+            }
+
             LoggerHelper.Info("Column width set successfully in the constructor");
         }
+
         catch (Exception ex)
         {
             LoggerHelper.Error($"Failed to set column width in the constructor: {ex.Message}");
             SetDefaultColumnWidths();
         }
     }
+
 
     #region 介绍
 
@@ -567,13 +619,6 @@ public partial class TaskQueueViewModel : ViewModelBase
 
     #region 连接
 
-    [ObservableProperty] private string _adb = string.Empty;
-    [ObservableProperty] private string _win32 = string.Empty;
-    [ObservableProperty] private string? _adbIcon;
-    [ObservableProperty] private string? _win32Icon;
-    [ObservableProperty] private bool _hasAdbIcon;
-    [ObservableProperty] private bool _hasWin32Icon;
-
     [ObservableProperty] private int _shouldShow = 0;
     [ObservableProperty] private ObservableCollection<object> _devices = [];
     [ObservableProperty] private object? _currentDevice;
@@ -581,7 +626,7 @@ public partial class TaskQueueViewModel : ViewModelBase
 
     partial void OnShouldShowChanged(int value)
     {
-        DispatcherHelper.PostOnMainThread(() => Instances.TaskQueueView.UpdateConnectionLayout(true));
+        // DispatcherHelper.PostOnMainThread(() => Instances.TaskQueueView.UpdateConnectionLayout(true));
     }
 
     partial void OnCurrentDeviceChanged(object? value)
@@ -1054,7 +1099,7 @@ public partial class TaskQueueViewModel : ViewModelBase
         LoggerHelper.Error(ex);
     }
 
-    public void TryReadAdbDeviceFromConfig(bool InTask = true, bool refresh = false)
+    public void TryReadAdbDeviceFromConfig(bool inTask = true, bool refresh = false)
     {
         if (refresh
             || CurrentController != MaaControllerTypes.Adb
@@ -1065,7 +1110,7 @@ public partial class TaskQueueViewModel : ViewModelBase
         {
             _refreshCancellationTokenSource?.Cancel();
             _refreshCancellationTokenSource = new CancellationTokenSource();
-            if (InTask)
+            if (inTask)
                 TaskManager.RunTask(() => AutoDetectDevice(_refreshCancellationTokenSource.Token), name: "刷新设备");
             else
                 AutoDetectDevice(_refreshCancellationTokenSource.Token);
@@ -1099,7 +1144,7 @@ public partial class TaskQueueViewModel : ViewModelBase
             if (matchedDevice != null)
             {
                 // 使用新搜索到的设备信息（AdbSerial等可能已更新）
-                DispatcherHelper.PostOnMainThread(() =>
+                DispatcherHelper.RunOnMainThread(() =>
                 {
                     Devices = new ObservableCollection<object>(currentDevices);
                     CurrentDevice = matchedDevice;
@@ -1112,7 +1157,7 @@ public partial class TaskQueueViewModel : ViewModelBase
                 LoggerHelper.Info("No matching device found by fingerprint, performing auto detection.");
                 _refreshCancellationTokenSource?.Cancel();
                 _refreshCancellationTokenSource = new CancellationTokenSource();
-                if (InTask)
+                if (inTask)
                     TaskManager.RunTask(() => AutoDetectDevice(_refreshCancellationTokenSource.Token), name: "刷新设备");
                 else
                     AutoDetectDevice(_refreshCancellationTokenSource.Token);
@@ -1122,7 +1167,7 @@ public partial class TaskQueueViewModel : ViewModelBase
         {
             // 不使用指纹匹配，直接使用保存的设备信息
             LoggerHelper.Info("Reading saved ADB device from configuration, fingerprint matching disabled.");
-            DispatcherHelper.PostOnMainThread(() =>
+            DispatcherHelper.RunOnMainThread(() =>
             {
                 Devices = [savedDevice];
                 CurrentDevice = savedDevice;
@@ -1132,6 +1177,7 @@ public partial class TaskQueueViewModel : ViewModelBase
     }
 
     #endregion
+
     #region 资源
 
     [ObservableProperty] private ObservableCollection<MaaInterface.MaaInterfaceResource> _currentResources = [];
@@ -1332,6 +1378,108 @@ public partial class TaskQueueViewModel : ViewModelBase
     }
 
     #endregion
+
+    #region 面板折叠
+
+    // 折叠时的最小宽度
+    private const double CollapsedPanelWidth = 50;
+
+    // 左侧面板折叠状态
+    [ObservableProperty] private bool _isLeftPanelCollapsed =
+        ConfigurationManager.Current.GetValue(ConfigurationKeys.TaskQueueLeftPanelCollapsed, false);
+
+    // 右侧面板折叠状态
+    [ObservableProperty] private bool _isRightPanelCollapsed =
+        ConfigurationManager.Current.GetValue(ConfigurationKeys.TaskQueueRightPanelCollapsed, false);
+
+    // 保存折叠前的列宽，用于恢复
+    private GridLength _savedColumn1Width;
+    private GridLength _savedColumn3Width;
+
+    partial void OnIsLeftPanelCollapsedChanged(bool value)
+    {
+        if (SuppressPropertyChangedCallbacks) return;
+        ConfigurationManager.Current.SetValue(ConfigurationKeys.TaskQueueLeftPanelCollapsed, value);
+    }
+
+    partial void OnIsRightPanelCollapsedChanged(bool value)
+    {
+        if (SuppressPropertyChangedCallbacks) return;
+        ConfigurationManager.Current.SetValue(ConfigurationKeys.TaskQueueRightPanelCollapsed, value);
+    }
+
+    [RelayCommand]
+    public void ToggleLeftPanel()
+    {
+        if (!IsLeftPanelCollapsed)
+        {
+            // 折叠前保存当前宽度
+            _savedColumn1Width = Column1Width;
+        }
+        // 只切换状态，列宽变化由 View 的动画控制
+        IsLeftPanelCollapsed = !IsLeftPanelCollapsed;
+    }
+
+    [RelayCommand]
+    public void ToggleRightPanel()
+    {
+        if (!IsRightPanelCollapsed)
+        {
+            // 折叠前保存当前宽度
+            _savedColumn3Width = Column3Width;
+        }
+        // 只切换状态，列宽变化由 View 的动画控制
+        IsRightPanelCollapsed = !IsRightPanelCollapsed;
+    }
+
+    /// <summary>
+    /// 设置左侧面板列宽（由 View 动画调用）
+    /// </summary>
+    public void SetLeftPanelWidth(GridLength width)
+    {
+        SuppressPropertyChangedCallbacks = true;
+        Column1Width = width;
+        SuppressPropertyChangedCallbacks = false;
+    }
+
+    /// <summary>
+    /// 设置右侧面板列宽（由 View 动画调用）
+    /// </summary>
+    public void SetRightPanelWidth(GridLength width)
+    {
+        SuppressPropertyChangedCallbacks = true;
+        Column3Width = width;
+        SuppressPropertyChangedCallbacks = false;
+    }
+
+// 展开时的最小宽度（当保存的宽度太小时使用）
+    private const double MinExpandedPanelWidth = 250;
+
+    public GridLength GetSavedLeftPanelWidth()
+    {
+        return _savedColumn1Width.Value > CollapsedPanelWidth
+            ? _savedColumn1Width
+            : new GridLength(MinExpandedPanelWidth); // 改为 150
+    }
+
+    public GridLength GetSavedRightPanelWidth()
+    {
+        return _savedColumn3Width.Value > CollapsedPanelWidth
+            ? _savedColumn3Width
+            : new GridLength(MinExpandedPanelWidth); // 改为 150
+    }
+
+    /// <summary>
+    /// 获取折叠时的面板宽度
+    /// </summary>
+    public static double GetCollapsedPanelWidth() => CollapsedPanelWidth;
+
+    [ObservableProperty] private bool _hasPopupIntroduction = false;
+    [ObservableProperty] private bool _hasPopupSettings = false;
+    [ObservableProperty] private string _popupIntroductionContent = string.Empty;
+
+    #endregion
+
     #region 缩放
 
 // 三列宽度配置
@@ -1576,6 +1724,229 @@ public partial class TaskQueueViewModel : ViewModelBase
         {
             // 如果解析失败，认为有变化
             return true;
+        }
+    }
+
+    #endregion
+
+    #region 实时画面
+
+    /// <summary>
+    /// Live View 刷新率变化事件，参数为计算后的间隔（秒）
+    /// </summary>
+    public event Action<double>? LiveViewRefreshRateChanged;
+
+    /// <summary>
+    /// Live View 是否启用
+    /// </summary>
+    [ObservableProperty] private bool _enableLiveView =
+        ConfigurationManager.Current.GetValue(ConfigurationKeys.EnableLiveView, true);
+
+    /// <summary>
+    /// Live View 刷新率（FPS），范围 1-60，默认 10
+    /// </summary>
+    [ObservableProperty] private double _liveViewRefreshRate =
+        ConfigurationManager.Current.GetValue(ConfigurationKeys.LiveViewRefreshRate, 10.0);
+
+    partial void OnEnableLiveViewChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsLiveViewVisible));
+    }
+
+    partial void OnLiveViewRefreshRateChanged(double value)
+    {
+        // 限制范围在 1 到 60 FPS 之间，不允许 0 以防止除零错误
+        if (value < 1)
+        {
+            LiveViewRefreshRate = 1;
+            return;
+        }
+        if (value > 120)
+        {
+            LiveViewRefreshRate = 120;
+            return;
+        }
+
+        ConfigurationManager.Current.SetValue(ConfigurationKeys.LiveViewRefreshRate, value);
+        // 将 FPS 转换为间隔（秒）并触发事件
+        var interval = 1.0 / value;
+        LiveViewRefreshRateChanged?.Invoke(interval);
+    }
+
+    /// <summary>
+    /// 获取当前刷新间隔（秒），用于定时器
+    /// </summary>
+    public double GetLiveViewRefreshInterval() => 1.0 / LiveViewRefreshRate;
+
+    [ObservableProperty] private Bitmap? _liveViewImage;
+    [ObservableProperty] private bool _isLiveViewExpanded = true;
+    private WriteableBitmap? _liveViewWriteableBitmap;
+    [ObservableProperty] private double _liveViewFps;
+    private DateTime _liveViewFpsWindowStart = DateTime.UtcNow;
+    private int _liveViewFrameCount;
+    [ObservableProperty] private string _currentTaskName = "";
+
+    /// <summary>
+    /// Live View 是否可见（已连接且有图像）
+    /// </summary>
+    public bool IsLiveViewVisible => EnableLiveView && IsConnected && LiveViewImage != null;
+
+    partial void OnIsConnectedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsLiveViewVisible));
+    }
+
+    partial void OnLiveViewImageChanged(Bitmap? value)
+    {
+        OnPropertyChanged(nameof(IsLiveViewVisible));
+    }
+
+    [RelayCommand]
+    private void ToggleLiveViewExpanded()
+    {
+        IsLiveViewExpanded = !IsLiveViewExpanded;
+    }
+
+    /// <summary>
+    /// 更新当前任务名称
+    /// </summary>
+    public void SetCurrentTaskName(string taskName)
+    {
+        DispatcherHelper.PostOnMainThread(() => CurrentTaskName = taskName);
+    }
+
+    /// <summary>
+    /// 更新 Live View 图像
+    /// </summary>
+    public void UpdateLiveViewImage(Bitmap? bitmap)
+    {
+        if (bitmap == null)
+        {
+            DispatcherHelper.PostOnMainThread(() =>
+            {
+                LiveViewImage = null;
+                // _liveViewWriteableBitmap?.Dispose();
+                // _liveViewWriteableBitmap = null;
+                LiveViewFps = 0;
+                _liveViewFrameCount = 0;
+                _liveViewFpsWindowStart = DateTime.UtcNow;
+            });
+            return;
+        }
+
+
+        DispatcherHelper.PostOnMainThread(() =>
+        {
+            try
+            {
+
+                LiveViewImage?.Dispose(); 
+
+                LiveViewImage = bitmap;
+                
+                _liveViewFrameCount++;
+                var elapsed = (DateTime.UtcNow - _liveViewFpsWindowStart).TotalSeconds;
+                if (elapsed >= 1)
+                {
+                    LiveViewFps = _liveViewFrameCount / elapsed;
+                    _liveViewFrameCount = 0;
+                    _liveViewFpsWindowStart = DateTime.UtcNow;
+                }
+            }
+            catch
+            {
+                // 忽略解码失败
+            }
+        });
+    }
+    
+    public void UpdateLiveViewImage(MaaImageBuffer? buffer)
+    {
+        if (buffer == null)
+        {
+            DispatcherHelper.PostOnMainThread(() =>
+            {
+                LiveViewImage = null;
+                _liveViewWriteableBitmap?.Dispose();
+                _liveViewWriteableBitmap = null;
+                LiveViewFps = 0;
+                _liveViewFrameCount = 0;
+                _liveViewFpsWindowStart = DateTime.UtcNow;
+            });
+            return;
+        }
+        if (!buffer.TryGetEncodedData(out Stream encodedDataStream))
+        {
+            buffer.Dispose();
+            return;
+        }
+
+        DispatcherHelper.PostOnMainThread(() =>
+        {
+            try
+            {
+                encodedDataStream.Seek(0, SeekOrigin.Begin);
+                using var decodedBitmap = new Bitmap(encodedDataStream);
+
+                if (_liveViewWriteableBitmap == null
+                    || _liveViewWriteableBitmap.PixelSize != decodedBitmap.PixelSize)
+                {
+                    _liveViewWriteableBitmap?.Dispose();
+                    _liveViewWriteableBitmap = new WriteableBitmap(
+                        decodedBitmap.PixelSize,
+                        decodedBitmap.Dpi,
+                        PixelFormat.Bgra8888,
+                        AlphaFormat.Premul);
+
+                    LiveViewImage = _liveViewWriteableBitmap;
+                }
+
+                using var framebuffer = _liveViewWriteableBitmap!.Lock();
+                decodedBitmap.CopyPixels(framebuffer, AlphaFormat.Premul);
+
+                _liveViewFrameCount++;
+                var elapsed = (DateTime.UtcNow - _liveViewFpsWindowStart).TotalSeconds;
+                if (elapsed >= 1)
+                {
+                    LiveViewFps = _liveViewFrameCount / elapsed;
+                    _liveViewFrameCount = 0;
+                    _liveViewFpsWindowStart = DateTime.UtcNow;
+                }
+            }
+            catch
+            {
+                // 忽略解码失败
+            }
+            finally
+            {
+                encodedDataStream.Dispose();
+                buffer.Dispose();
+            }
+        });
+    }
+
+    #endregion
+
+    #region 配置切换
+
+    /// <summary>
+    /// 配置列表（直接引用 ConfigurationManager.Configs，与设置页面共享同一数据源）
+    /// </summary>
+    public IAvaloniaReadOnlyList<MFAConfiguration> ConfigurationList => ConfigurationManager.Configs;
+
+    /// <summary>
+    /// 当前配置名称
+    /// </summary>
+    public string? CurrentConfiguration
+    {
+        get => ConfigurationManager.GetCurrentConfiguration();
+        set
+        {
+            if (value != null && value != ConfigurationManager.GetCurrentConfiguration())
+            {
+                ConfigurationManager.SetDefaultConfig(value);
+                Instances.RestartApplication();
+            }
         }
     }
 

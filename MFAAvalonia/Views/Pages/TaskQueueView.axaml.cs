@@ -1,5 +1,9 @@
 ﻿using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
+using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Data.Converters;
@@ -8,6 +12,9 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Styling;
+using Avalonia.VisualTree;
 using MFAAvalonia.Configuration;
 using MFAAvalonia.Extensions;
 using MFAAvalonia.Extensions.MaaFW;
@@ -19,244 +26,85 @@ using SukiUI;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using FontWeight = Avalonia.Media.FontWeight;
 using HorizontalAlignment = Avalonia.Layout.HorizontalAlignment;
 using VerticalAlignment = Avalonia.Layout.VerticalAlignment;
 using Avalonia.Threading;
 using Avalonia.Xaml.Interactivity;
 using Lang.Avalonia.MarkupExtensions;
+using MaaFramework.Binding.Buffers;
 using Newtonsoft.Json.Linq;
 
 namespace MFAAvalonia.Views.Pages;
 
 public partial class TaskQueueView : UserControl
 {
+    // 动画持续时间
+    private static readonly TimeSpan AnimationDuration = TimeSpan.FromMilliseconds(250);
+
+
     public TaskQueueView()
     {
         DataContext = Instances.TaskQueueViewModel;
         InitializeComponent();
         MaaProcessor.Instance.InitializeData();
-        InitializeDeviceSelectorLayout();
-
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
     }
-
-
-    private int _currentLayoutMode = -1;
-    private int _currentSelectorMode = -1;
-
-    public void InitializeDeviceSelectorLayout()
-    {
-        ConnectionGrid.SizeChanged += (_, _) => UpdateConnectionLayout();
-        DeviceSelectorPanel.SizeChanged += (_, _) => UpdateDeviceSelectorLayout();
-        AdbRadioButton.PropertyChanged += (_, e) =>
-        {
-            if (e.Property.Name == "IsVisible") UpdateConnectionLayout();
-        };
-        Win32RadioButton.PropertyChanged += (_, e) =>
-        {
-            if (e.Property.Name == "IsVisible") UpdateConnectionLayout();
-        };
-        UpdateConnectionLayout();
-    }
-
-    public void UpdateConnectionLayout(bool forceUpdate = false)
-    {
-        var totalWidth = ConnectionGrid.Bounds.Width;
-        if (totalWidth <= 0) return;
-
-        // 计算可见RadioButton的宽度
-        var adbWidth = AdbRadioButton.IsVisible ? AdbRadioButton.MinWidth + 8 : 0;
-        var win32Width = Win32RadioButton.IsVisible ? Win32RadioButton.MinWidth + 8 : 0;
-        var radioButtonsWidth = adbWidth + win32Width;
-        var selectorMinWidth = DeviceSelectorPanel.MinWidth;
-
-        // 决定布局模式：0=一行，1=两行（DeviceSelector水平），2=三行（DeviceSelector垂直）
-        // 一行：RadioButton(Auto) + RadioButton(Auto) + DeviceSelector(*)
-        // 两行：RadioButton在上，DeviceSelector在下（水平布局）
-        // 三行：RadioButton在上，DeviceSelector在下（垂直布局）
-        int newMode;
-        if (totalWidth >= radioButtonsWidth + selectorMinWidth + 20)
-            newMode = 0; // 一行布局
-        else if (totalWidth >= selectorMinWidth + 20)
-            newMode = 1; // 两行布局，DeviceSelector水平
-        else
-            newMode = 2; // 三行布局，DeviceSelector垂直
-        if (newMode == _currentLayoutMode && !forceUpdate) return;
-        _currentLayoutMode = newMode;
-
-        ConnectionGrid.ColumnDefinitions.Clear();
-        ConnectionGrid.RowDefinitions.Clear();
-        Grid.SetColumnSpan(DeviceSelectorPanel, 1);
-
-        switch (newMode)
-        {
-            case 0: // 一行布局：[Adb][Win32][Label][ComboBox────────]
-                if (AdbRadioButton.IsVisible)
-                    ConnectionGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
-                if (Win32RadioButton.IsVisible)
-                    ConnectionGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
-                ConnectionGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-
-                var col = 0;
-                if (AdbRadioButton.IsVisible)
-                {
-                    Grid.SetColumn(AdbRadioButton, col);
-                    Grid.SetRow(AdbRadioButton, 0);
-                    col++;
-                }
-                if (Win32RadioButton.IsVisible)
-                {
-                    Grid.SetColumn(Win32RadioButton, col);
-                    Grid.SetRow(Win32RadioButton, 0);
-                    col++;
-                }
-                Grid.SetColumn(DeviceSelectorPanel, col);
-                Grid.SetRow(DeviceSelectorPanel, 0);
-                break;
-
-            case 1: // 两行布局：RadioButton在上，DeviceSelector在下（水平）
-            case 2: // 三行布局：RadioButton在上，DeviceSelector在下（垂直）
-                ConnectionGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                ConnectionGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                var visibleCount = (AdbRadioButton.IsVisible ? 1 : 0) + (Win32RadioButton.IsVisible ? 1 : 0);
-                for (var i = 0; i < Math.Max(visibleCount, 1); i++)
-                    ConnectionGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
-
-                var c = 0;
-                if (AdbRadioButton.IsVisible)
-                {
-                    Grid.SetColumn(AdbRadioButton, c++);
-                    Grid.SetRow(AdbRadioButton, 0);
-                }
-                if (Win32RadioButton.IsVisible)
-                {
-                    Grid.SetColumn(Win32RadioButton, c);
-                    Grid.SetRow(Win32RadioButton, 0);
-                }
-                Grid.SetColumn(DeviceSelectorPanel, 0);
-                Grid.SetColumnSpan(DeviceSelectorPanel, Math.Max(visibleCount, 1));
-                Grid.SetRow(DeviceSelectorPanel, 1);
-                break;
-        }
-
-        // 强制更新设备选择器内部布局
-        _currentSelectorMode = -1;
-        UpdateDeviceSelectorLayout();
-    }
-
-    private void UpdateDeviceSelectorLayout()
-    {
-        // 只有在三行布局模式（_currentLayoutMode == 2）时才使用垂直布局
-        // 其他情况都使用水平布局
-        int newMode = _currentLayoutMode == 2 ? 1 : 0;
-
-        if (newMode == _currentSelectorMode) return;
-        _currentSelectorMode = newMode;
-
-        DeviceSelectorPanel.ColumnDefinitions.Clear();
-        DeviceSelectorPanel.RowDefinitions.Clear();
-
-        switch (newMode)
-        {
-            case 0: // 水平布局：[Label][ComboBox────────]
-                DeviceSelectorPanel.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
-                DeviceSelectorPanel.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-
-                Grid.SetColumn(DeviceSelectorLabel, 0);
-                Grid.SetRow(DeviceSelectorLabel, 0);
-                Grid.SetColumn(DeviceComboBox, 1);
-                Grid.SetRow(DeviceComboBox, 0);
-
-                // 水平布局：恢复原始 margin（左侧无边距，右侧8px）
-                DeviceSelectorLabel.Margin = new Thickness(0, 2, 8, 0);
-                DeviceComboBox.HorizontalAlignment = HorizontalAlignment.Stretch;
-                break;
-
-            case 1: // 垂直布局：Label在上，ComboBox在下（仅在三行模式）
-                DeviceSelectorPanel.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                DeviceSelectorPanel.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                DeviceSelectorPanel.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-
-                Grid.SetColumn(DeviceSelectorLabel, 0);
-                Grid.SetRow(DeviceSelectorLabel, 0);
-                Grid.SetColumn(DeviceComboBox, 0);
-                Grid.SetRow(DeviceComboBox, 1);
-
-                // 垂直布局：Label 左侧边距增加，与 ComboBox 对齐
-                DeviceSelectorLabel.Margin = new Thickness(5, 0, 0, 5);
-                DeviceComboBox.HorizontalAlignment = HorizontalAlignment.Stretch;
-                break;
-        }
-    }
+    
+// private void UpdateDeviceSelectorLayout()
+// {
+//     // 只有在三行布局模式（_currentLayoutMode == 2）时才使用垂直布局
+//     // 其他情况都使用水平布局
+//     int newMode = _currentLayoutMode == 2 ? 1 : 0;
+//
+//     if (newMode == _currentSelectorMode) return;
+//     _currentSelectorMode = newMode;
+//
+//     DeviceSelectorPanel.ColumnDefinitions.Clear();
+//     DeviceSelectorPanel.RowDefinitions.Clear();
+//
+//     switch (newMode)
+//     {
+//         case 0: // 水平布局：[Label][ComboBox────────]
+//             DeviceSelectorPanel.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+//             DeviceSelectorPanel.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+//
+//             Grid.SetColumn(DeviceSelectorLabel, 0);
+//             Grid.SetRow(DeviceSelectorLabel, 0);
+//             Grid.SetColumn(DeviceComboBox, 1);
+//             Grid.SetRow(DeviceComboBox, 0);
+//
+//             // 水平布局：恢复原始 margin（左侧无边距，右侧8px）
+//             DeviceSelectorLabel.Margin = new Thickness(0, 2, 8, 0);
+//             DeviceComboBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+//             break;
+//
+//         case 1: // 垂直布局：Label在上，ComboBox在下（仅在三行模式）
+//             DeviceSelectorPanel.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+//             DeviceSelectorPanel.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+//             DeviceSelectorPanel.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+//
+//             Grid.SetColumn(DeviceSelectorLabel, 0);
+//             Grid.SetRow(DeviceSelectorLabel, 0);
+//             Grid.SetColumn(DeviceComboBox, 0);
+//             Grid.SetRow(DeviceComboBox, 1);
+//
+//             // 垂直布局：Label 左侧边距增加，与 ComboBox 对齐
+//             DeviceSelectorLabel.Margin = new Thickness(5, 0, 0, 5);
+//             DeviceComboBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+//             break;
+//     }
+// }
 
     #region UI
 
-    private void GridSplitter_DragCompleted(object sender, VectorEventArgs e)
-    {
-        if (MainGrid == null)
-        {
-            LoggerHelper.Error("GridSplitter_DragCompleted: MainGrid is null");
-            return;
-        }
 
-        // 强制在UI线程上执行
-        Dispatcher.UIThread.Post(() =>
-        {
-            try
-            {
-                // 获取当前Grid的实际列宽
-                var actualCol1Width = MainGrid.ColumnDefinitions[0].ActualWidth;
-                // var actualCol2Width = MainGrid.ColumnDefinitions[2].ActualWidth;
-                // var actualCol3Width = MainGrid.ColumnDefinitions[4].ActualWidth;
-
-                // 获取当前列定义中的Width属性
-                var col1Width = MainGrid.ColumnDefinitions[0].Width;
-                var col2Width = MainGrid.ColumnDefinitions[2].Width;
-                var col3Width = MainGrid.ColumnDefinitions[4].Width;
-
-                // 更新ViewModel中的列宽值
-                var viewModel = Instances.TaskQueueViewModel;
-                if (viewModel != null)
-                {
-                    // 更新ViewModel中的列宽值
-                    // 临时禁用回调以避免循环更新
-                    viewModel.SuppressPropertyChangedCallbacks = true;
-
-                    // 对于第一列，使用像素值
-                    if (col1Width is { IsStar: true, Value: 0 } && actualCol1Width > 0)
-                    {
-                        // 如果是自动或星号但实际有宽度，使用像素值
-                        viewModel.Column1Width = new GridLength(actualCol1Width, GridUnitType.Pixel);
-                    }
-                    else
-                    {
-                        viewModel.Column1Width = col1Width;
-                    }
-
-                    // 其他列保持原来的类型
-                    viewModel.Column2Width = col2Width;
-                    viewModel.Column3Width = col3Width;
-
-                    viewModel.SuppressPropertyChangedCallbacks = false;
-
-                    // 手动保存配置
-                    viewModel.SaveColumnWidths();
-                }
-                else
-                {
-                    LoggerHelper.Error("GridSplitter_DragCompleted: ViewModel is null");
-                }
-            }
-            catch (Exception ex)
-            {
-                LoggerHelper.Error($"更新列宽失败: {ex.Message}");
-            }
-        });
-    }
-
-    #endregion
 
     private void SelectingItemsControl_OnSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
@@ -322,7 +170,8 @@ public partial class TaskQueueView : UserControl
             }
         }
     }
-
+    #endregion
+    
     #region 任务选项
 
     private static readonly ConcurrentDictionary<string, Control> CommonPanelCache = new();
@@ -334,87 +183,57 @@ public partial class TaskQueueView : UserControl
     {
         Introduction.Markdown = markDown;
     }
-    /// <summary>
-    /// 设置仅显示 IntroductionCard 的模式（隐藏 SettingCard，IntroductionCard 占满）
-    /// </summary>
-    private void SetIntroductionOnlyMode()
-    {
-        _maxHeightBindingActive = false;
-        SettingCard.IsVisible = false;
-        IntroductionCard.IsVisible = true;
-        IntroductionCard.Margin = new Thickness(0, 15, 0, 25);
-        Grid.SetRow(IntroductionCard, 0);
-        IntroductionCard.ClearValue(MaxHeightProperty);
-        IntroductionCard.MaxHeight = double.PositiveInfinity;
-    }
 
     /// <summary>
-    /// 设置仅显示 SettingCard 的模式（隐藏 IntroductionCard，SettingCard 占满）
+    /// 设置仅显示 SettingCard 的模式（折叠 IntroductionCard）
     /// </summary>
     private void SetSettingOnlyMode()
     {
-        _maxHeightBindingActive = false;
-        SettingCard.IsVisible = true;
-        IntroductionCard.IsVisible = false;
-        IntroductionCard.Margin = new Thickness(0, -7, 0, 25);
-        Grid.SetRow(IntroductionCard, 1);
+        IntroductionCard.IsVisible = true;
+        if (TaskQueueDashboardGrid?.HasSavedLayout() == true)
+        {
+            return;
+        }
+        TaskListCard.GridRowSpan = 8;
+        TaskListCard.ExpandedRowSpan = 8;
     }
 
-    private bool _maxHeightBindingActive = false;
-
     /// <summary>
-    /// 设置正常双卡片模式（SettingCard 和 IntroductionCard 都显示）
+    /// 设置正常模式（SettingCard 和 IntroductionCard 都显示）
     /// </summary>
-    private void SetNormalMode(bool hasIntroduction)
+    private void SetNormalMode()
     {
-        SettingCard.IsVisible = true;
-        IntroductionCard.IsVisible = hasIntroduction;
-        IntroductionCard.Margin = new Thickness(0, -7, 0, 25);
-        Grid.SetRow(IntroductionCard, 1);
-
-        // 恢复 MaxHeight 绑定（使用父 Grid 高度的一半）
-        if (!_maxHeightBindingActive && Grid1 != null)
+        IntroductionCard.IsVisible = true;
+        if (TaskQueueDashboardGrid?.HasSavedLayout() == true)
         {
-            _maxHeightBindingActive = true;
-            UpdateIntroductionCardMaxHeight();
-            Grid1.PropertyChanged += (_, e) =>
-            {
-                if (e.Property.Name == nameof(Grid1.Bounds) && _maxHeightBindingActive)
-                {
-                    UpdateIntroductionCardMaxHeight();
-                }
-            };
+            return;
         }
-        else
-        {
-            UpdateIntroductionCardMaxHeight();
-        }
-    }
-
-    private void UpdateIntroductionCardMaxHeight()
-    {
-        if (Grid1 != null && _maxHeightBindingActive)
-        {
-            IntroductionCard.MaxHeight = Grid1.Bounds.Height / 2;
-        }
+        TaskListCard.GridRowSpan = 8;
+        TaskListCard.ExpandedRowSpan = 8;
     }
 
     /// <summary>
-    /// 设置隐藏所有卡片模式（SettingCard 隐藏，IntroductionCard 占满但内容为空）
+    /// 设置隐藏模式（IntroductionCard 折叠）
     /// </summary>
     private void SetHiddenMode()
     {
-        SettingCard.IsVisible = true;
-        IntroductionCard.IsVisible = false;
-        IntroductionCard.Margin = new Thickness(0, -7, 0, 25);
-        Grid.SetRow(IntroductionCard, 1);
+        IntroductionCard.IsVisible = true;
     }
+
 
     public void SetOption(DragItemViewModel dragItem, bool value, bool init = false)
     {
         if (!init)
             Instances.TaskQueueViewModel.IsCommon = true;
 
+        // 竖屏模式下，打开 Popup 而不是在左侧面板显示
+        if (Instances.TaskQueueViewModel.IsCompactMode && value && !init)
+        {
+            // 先生成设置面板内容到 Popup 中
+            SetOptionToPopup(dragItem);
+            Instances.TaskQueueViewModel.OpenSettingsPopup();
+            return;
+        }
         // 资源设置项使用特殊的缓存键
         var cacheKey = dragItem.IsResourceOptionItem
             ? $"ResourceOption_{dragItem.ResourceItem?.Name}_{dragItem.ResourceItem?.GetHashCode()}"
@@ -427,13 +246,12 @@ public partial class TaskQueueView : UserControl
         }
 
         HideAllPanels();
-
+        var juggle = dragItem.InterfaceItem is { Advanced: { Count: > 0 }, Option: { Count: > 0 } };
+        Instances.TaskQueueViewModel.ShowSettings = juggle;
         // 处理资源设置项的选项
         if (dragItem.IsResourceOptionItem)
         {
             var hasOptions = dragItem.ResourceItem?.SelectOptions != null && dragItem.ResourceItem.SelectOptions.Count > 0;
-            Instances.TaskQueueViewModel.ShowSettings = ShowCache.GetOrAdd(cacheKey, false);
-
             if (hasOptions)
             {
                 var newPanel = CommonPanelCache.GetOrAdd(cacheKey, key =>
@@ -448,9 +266,7 @@ public partial class TaskQueueView : UserControl
         }
         else
         {
-            var juggle = (dragItem.InterfaceItem?.Advanced == null || dragItem.InterfaceItem.Advanced.Count == 0) || (dragItem.InterfaceItem?.Option == null || dragItem.InterfaceItem.Option.Count == 0);
-            Instances.TaskQueueViewModel.ShowSettings = ShowCache.GetOrAdd(cacheKey,
-                !juggle);
+
             if (juggle)
             {
                 var newPanel = CommonPanelCache.GetOrAdd(cacheKey, key =>
@@ -512,24 +328,84 @@ public partial class TaskQueueView : UserControl
             }
 
             var hasIntroduction = !string.IsNullOrWhiteSpace(newIntroduction);
-
-            // 根据配置选项和介绍内容决定布局模式
-            if (!hasSettings && hasIntroduction)
+            // if (!Instances.TaskQueueViewModel.IsLeftPanelCollapsed && !hasSettings)
+            //     Instances.TaskQueueViewModel.ToggleLeftPanel();
+            // 根据介绍内容决定布局模式
+            if (!hasIntroduction)
             {
-                // 没有配置选项但有介绍：隐藏 SettingCard，IntroductionCard 占满
-                SetIntroductionOnlyMode();
-            }
-            else if (hasSettings && !hasIntroduction)
-            {
-                // 有配置选项但没有介绍：隐藏 IntroductionCard，SettingCard 占满
+                // 没有介绍但有任务
                 SetSettingOnlyMode();
             }
             else
             {
-                // 两者都有或都没有：正常显示
-                SetNormalMode(hasIntroduction);
+                // 有介绍且有任务
+                SetNormalMode();
+            }
+            // else
+            // {
+            //     // 两者都有或都没有：正常显示
+            //     SetNormalMode(hasIntroduction);
+            // }
+        }
+    }
+
+
+    /// <summary>
+    /// 将设置选项内容添加到 Popup 中（竖屏模式使用）
+    /// </summary>
+    private void SetOptionToPopup(DragItemViewModel dragItem)
+    {
+        // 清空 Popup 中的内容
+        PopupCommonOptionSettings.Children.Clear();
+        PopupAdvancedOptionSettings.Children.Clear();
+
+        var cacheKey = dragItem.IsResourceOptionItem
+            ? $"ResourceOption_{dragItem.ResourceItem?.Name}_{dragItem.ResourceItem?.GetHashCode()}"
+            : $"{dragItem.Name}_{dragItem.InterfaceItem?.Entry}_{dragItem.InterfaceItem?.GetHashCode()}";
+
+        var juggle = dragItem.InterfaceItem is { Advanced: { Count: > 0 }, Option: { Count: > 0 } };
+        Instances.TaskQueueViewModel.ShowSettings = juggle;
+
+        // 处理资源设置项的选项
+        if (dragItem.IsResourceOptionItem)
+        {
+            var hasOptions = dragItem.ResourceItem?.SelectOptions != null && dragItem.ResourceItem.SelectOptions.Count > 0;
+            if (hasOptions)
+            {
+                GenerateResourceOptionPanelContent(PopupCommonOptionSettings, dragItem);
             }
         }
+        else
+        {
+            if (juggle)
+            {
+                GeneratePanelContent(PopupCommonOptionSettings, dragItem);
+            }
+            else
+            {
+                GenerateCommonPanelContent(PopupCommonOptionSettings, dragItem);
+                GenerateAdvancedPanelContent(PopupAdvancedOptionSettings, dragItem);
+            }
+        }
+
+        var introduction = IntroductionsCache.GetOrAdd(cacheKey, key =>
+        {
+            if (dragItem.IsResourceOptionItem)
+            {
+                return ConvertCustomMarkup(dragItem.ResourceItem?.Description ?? string.Empty);
+            }
+            var input = GetTooltipText(dragItem.InterfaceItem?.Description, dragItem.InterfaceItem?.Document);
+            return ConvertCustomMarkup(input ?? string.Empty);
+        });
+
+        Instances.TaskQueueViewModel.HasPopupIntroduction = !string.IsNullOrWhiteSpace(introduction);
+        Instances.TaskQueueViewModel.PopupIntroductionContent = introduction;
+
+        // 检查是否有设置选项
+        bool hasSettings = PopupCommonOptionSettings.Children.Count > 0
+            || PopupAdvancedOptionSettings.Children.Count > 0;
+        Instances.TaskQueueViewModel.HasPopupSettings = hasSettings;
+
     }
 
 
@@ -624,7 +500,7 @@ public partial class TaskQueueView : UserControl
             AddOption(panel, selectOption, dragItem);
         }
     }
-    
+
     private void HideCurrentPanel(string key)
     {
         if (CommonPanelCache.TryGetValue(key, out var oldPanel))
@@ -1026,6 +902,7 @@ public partial class TaskQueueView : UserControl
             panel.Children.Add(grid);
         }
     }
+
     private void AddOption(Panel panel, MaaInterface.MaaInterfaceSelectOption option, DragItemViewModel source)
     {
         if (MaaProcessor.Interface?.Option?.TryGetValue(option.Name ?? string.Empty, out var interfaceOption) != true) return;
@@ -1456,6 +1333,7 @@ public partial class TaskQueueView : UserControl
 
         return grid;
     }
+
     /// </summary>
     private static string? GetTooltipText(string? description, List<string>? document)
     {
@@ -2294,152 +2172,138 @@ public partial class TaskQueueView : UserControl
         //
         // return string.Join("\n", lines);
     }
+    
+    #endregion
 
+    #region 实时图像
+    
+    private CancellationTokenSource? _liveViewCts;
+    private Task? _liveViewTask;
 
-// private static List<TextStyleMetadata> _currentStyles = new();
-//
-// private class RichTextLineTransformer : DocumentColorizingTransformer
-// {
-//     protected override void ColorizeLine(DocumentLine line)
-//     {
-//         _currentStyles = _currentStyles.OrderByDescending(s => s.EndOffset).ToList();
-//         int lineStart = line.Offset;
-//         int lineEnd = line.Offset + line.Length;
-//
-//         foreach (var style in _currentStyles)
-//         {
-//             if (style.EndOffset <= lineStart || style.StartOffset >= lineEnd)
-//                 continue;
-//
-//             int start = Math.Max(style.StartOffset, lineStart);
-//             int end = Math.Min(style.EndOffset, lineEnd);
-//             ApplyStyle(start, end, style.Tag, style.Value);
-//         }
-//     }
-//
-//
-//     /// <summary>
-//     /// 应用样式到指定范围的文本
-//     /// </summary>
-//     /// <param name="startOffset">起始偏移量</param>
-//     /// <param name="endOffset">结束偏移量</param>
-//     /// <param name="tag">标记名称</param>
-//     /// <param name="value">标记值</param>
-//     private void ApplyStyle(int startOffset, int endOffset, string tag, string value)
-//     {
-//         switch (tag)
-//         {
-//             case "color":
-//                 ChangeLinePart(startOffset, endOffset, element => element.TextRunProperties.SetForegroundBrush(new SolidColorBrush(Color.Parse(value))));
-//                 break;
-//             case "size":
-//                 if (double.TryParse(value, out var size))
-//                 {
-//                     ChangeLinePart(startOffset, endOffset, element => element.TextRunProperties.SetFontRenderingEmSize(size));
-//                 }
-//                 break;
-//             case "b":
-//                 ChangeLinePart(startOffset, endOffset, element =>
-//                 {
-//                     var typeface = new Typeface(
-//                         element.TextRunProperties.Typeface.FontFamily,
-//                         element.TextRunProperties.Typeface.Style, FontWeight.Bold, // 设置粗体
-//                         element.TextRunProperties.Typeface.Stretch
-//                     );
-//                     element.TextRunProperties.SetTypeface(typeface);
-//                 });
-//                 break;
-//             case "i":
-//                 ChangeLinePart(startOffset, endOffset, element =>
-//                 {
-//                     var typeface = new Typeface(
-//                         element.TextRunProperties.Typeface.FontFamily,
-//                         FontStyle.Italic, // 设置斜体
-//                         element.TextRunProperties.Typeface.Weight,
-//                         element.TextRunProperties.Typeface.Stretch
-//                     );
-//                     element.TextRunProperties.SetTypeface(typeface);
-//                 });
-//                 break;
-//             case "u":
-//                 ChangeLinePart(startOffset, endOffset, element => element.TextRunProperties.SetTextDecorations(TextDecorations.Underline));
-//                 break;
-//             case "s":
-//                 ChangeLinePart(startOffset, endOffset, element => element.TextRunProperties.SetTextDecorations(TextDecorations.Strikethrough));
-//                 break;
-//         }
-//     }
-// }
-//
-// public class TextStyleMetadata
-// {
-//     public int StartOffset { get; set; }
-//     public int EndOffset { get; set; }
-//     public string Tag { get; set; }
-//     public string Value { get; set; }
-//
-//     // 新增字段存储标签部分的长度
-//     public int OriginalLength { get; set; }
-// }
-//
-// private (string CleanText, List<TextStyleMetadata> Styles) ProcessRichTextTags(string input)
-// {
-//     var styles = new List<TextStyleMetadata>();
-//     var cleanText = new StringBuilder();
-//     ProcessNestedContent(input, cleanText, styles, new Stack<(string Tag, string Value, int CleanStart)>());
-//     return (cleanText.ToString(), styles);
-// }
-//
-// private void ProcessNestedContent(string input, StringBuilder cleanText, List<TextStyleMetadata> styles, Stack<(string Tag, string Value, int CleanStart)> stack)
-// {
-//     var matches = Regex.Matches(input, @"\[(?<tag>[^\]]+):?(?<value>[^\]]*)\](?<content>.*?)\[/\k<tag>\]");
-//     int lastPos = 0;
-//
-//     foreach (Match match in matches.Cast<Match>())
-//     {
-//         // 添加非标签内容
-//         if (match.Index > lastPos)
-//         {
-//             cleanText.Append(input.Substring(lastPos, match.Index - lastPos));
-//         }
-//
-//         string tag = match.Groups["tag"].Value.ToLower();
-//         string value = match.Groups["value"].Value;
-//         string content = match.Groups["content"].Value;
-//
-//         // 记录开始位置
-//         int contentStart = cleanText.Length;
-//         stack.Push((tag, value, contentStart));
-//
-//         // 递归解析嵌套内容
-//         var nestedCleanText = new StringBuilder();
-//         ProcessNestedContent(content, nestedCleanText, styles, new Stack<(string Tag, string Value, int CleanStart)>(stack));
-//         cleanText.Append(nestedCleanText);
-//
-//         // 记录样式元数据
-//         if (stack.Count > 0 && stack.Peek().Tag == tag)
-//         {
-//             var (openTag, openValue, cleanStart) = stack.Pop();
-//             styles.Add(new TextStyleMetadata
-//             {
-//                 StartOffset = cleanStart,
-//                 EndOffset = cleanText.Length,
-//                 Tag = openTag,
-//                 Value = openValue
-//             });
-//         }
-//         lastPos = match.Index + match.Length;
-//     }
-//
-//     // 添加剩余文本
-//     if (lastPos < input.Length)
-//     {
-//         cleanText.Append(input.Substring(lastPos));
-//     }
-// }
-//
-// // 使用 MatchEvaluator 的独立方法
-//
+    private void OnTaskQueueViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(TaskQueueViewModel.IsLiveViewVisible))
+        {
+            // ApplyLiveViewCardState();
+        }
+    }
+
+    // private void ApplyLiveViewCardState()
+    // {
+    //     if (LiveViewCard == null || LogCard == null)
+    //     {
+    //         return;
+    //     }
+    //
+    //     var viewModel = Instances.TaskQueueViewModel;
+    //     if (viewModel == null)
+    //     {
+    //         return;
+    //     }
+    //
+    //     var grid = TaskQueueDashboardGrid;
+    //     if (grid != null && grid.HasSavedLayout())
+    //     {
+    //         return;
+    //     }
+    //
+    //     var rows = grid?.Rows ?? 6;
+    //
+    //     if (!viewModel.IsLiveViewVisible)
+    //     {
+    //         LiveViewCard.IsCollapsed = true;
+    //         LiveViewCard.IsDragEnabled = true;
+    //         LiveViewCard.IsResizeEnabled = true;
+    //
+    //         LogCard.GridRow = 3;
+    //         LogCard.GridRowSpan = 3;
+    //         LogCard.ExpandedRowSpan = 3;
+    //         return;
+    //     }
+    //
+    //     LiveViewCard.IsDragEnabled = true;
+    //     LiveViewCard.IsResizeEnabled = true;
+    //
+    //     var desiredRowSpan = Math.Max(1, LiveViewCard.ExpandedRowSpan);
+    //     var maxRowSpan = Math.Max(1, rows - LiveViewCard.GridRow);
+    //     var newRowSpan = Math.Min(desiredRowSpan, maxRowSpan);
+    //
+    //     LiveViewCard.GridRowSpan = newRowSpan;
+    //     LiveViewCard.ExpandedRowSpan = newRowSpan;
+    //
+    //     var logRow = LiveViewCard.GridRow + LiveViewCard.GridRowSpan;
+    //     if (logRow < rows)
+    //     {
+    //         LogCard.GridRow = logRow;
+    //         LogCard.GridRowSpan = Math.Max(1, rows - logRow);
+    //         LogCard.ExpandedRowSpan = LogCard.GridRowSpan;
+    //     }
+    // }
+
+    private void StartLiveViewLoop()
+    {
+        _liveViewCts?.Cancel();
+        _liveViewCts = new CancellationTokenSource();
+        _liveViewTask = Task.Run(() => LiveViewLoopAsync(_liveViewCts.Token));
+    }
+
+    private void StopLiveViewLoop()
+    {
+        _liveViewCts?.Cancel();
+        _liveViewCts = null;
+        _liveViewTask = null;
+    }
+
+    private async Task LiveViewLoopAsync(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            var interval = Instances.TaskQueueViewModel.GetLiveViewRefreshInterval();
+            try
+            {
+                if (Instances.TaskQueueViewModel.EnableLiveView && Instances.TaskQueueViewModel.IsConnected)
+                {
+                    var bitmap = MaaProcessor.Instance.GetLiveView(false);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        Instances.TaskQueueViewModel.UpdateLiveViewImage(bitmap);
+                    });
+                }
+                else
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        Instances.TaskQueueViewModel.UpdateLiveViewImage((Bitmap?)null);
+                    });
+                }
+            }
+            catch
+            {
+                // 忽略截图失败
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(interval), token);
+        }
+    }
+
+    private void OnLoaded(object? sender, RoutedEventArgs e)
+    {
+        StartLiveViewLoop();
+        // ApplyLiveViewCardState();
+
+        if (Instances.TaskQueueViewModel != null)
+        {
+            Instances.TaskQueueViewModel.PropertyChanged -= OnTaskQueueViewModelPropertyChanged;
+            Instances.TaskQueueViewModel.PropertyChanged += OnTaskQueueViewModelPropertyChanged;
+        }
+    }
+
+// 在 UserControl 卸载时停止定时器
+    private void OnUnloaded(object? sender, RoutedEventArgs e)
+    {
+        StopLiveViewLoop();
+        Instances.TaskQueueViewModel.PropertyChanged -= OnTaskQueueViewModelPropertyChanged;
+    }
 
     #endregion
 }
